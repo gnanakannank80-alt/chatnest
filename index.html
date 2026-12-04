@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>ChatNest – Connect • Chat • Share</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
- <link rel="icon" href="logo.png">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
+ <link rel="icon" href="logo.png">
 :root{--ac:#7c5cff;--ac2:#ff5c9a;--sun:#ffb547;--mint:#2ee6a6;--bg:#eef0fb;--panel:#fff;--soft:#f3f4fd;--text:#17163a;--mut:#6d6c91;--line:#e4e4f4;--in:#fff;--wall:#f1f1fc;--fs:15px;--app:#dfe1f7}
 body.dark{--bg:#0d0c22;--panel:#16152f;--soft:#201e42;--text:#f1f0ff;--mut:#9d9ac6;--line:#2a2852;--in:#232148;--wall:#100f28;--app:#08071a}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -228,7 +228,12 @@ video.cam,canvas.cam{width:100%;border-radius:20px;background:#000;margin-top:12
 /* ===== OPTIONAL CONFIG (never put secret keys here) ===== */
 const CONFIG={
  googleClientId:"",   // OAuth Web Client ID from Google Cloud Console
- firebase:null,       // paste your Firebase config object here for real two-device chat
+ firebase:{           // real two-device chat turns on once apiKey is filled in
+  apiKey:"",          // paste from Firebase: Project settings > Your apps
+  authDomain:"chatnest-e83de.firebaseapp.com",
+  databaseURL:"https://chatnest-e83de-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId:"chatnest-e83de"
+ },
  aiImageEndpoint:""   // your secure backend URL; receives {prompt}, returns {imageUrl}
 };
 
@@ -499,16 +504,19 @@ addEventListener("keydown",e=>{if(e.key==="Escape")close_()});
 if(CONFIG.firebase&&CONFIG.firebase.apiKey){(()=>{
 const V="10.12.2",LIMIT=700000,subs={},remote={},profiles={};let db,auth,mail,lastErr=0;
 const fail=e=>{console.error(e);if(Date.now()-lastErr>4000){lastErr=Date.now();toast("Firebase error: "+(e.code||e.message))}};
-const cidOf=other=>[mail,other].sort().join("_");
-const ref=c=>db.collection("chats").doc(c.cid);
+const ek=m=>m.replace(/\./g,","),dk=k=>k.replace(/,/g,".");
+const pair=other=>[ek(mail),ek(other)].sort();
+const cidOf=other=>pair(other).join("_");
+const R=p=>db.ref(p),msgs=c=>R("messages/"+c.cid);
+async function ensure(email){const[a,b]=pair(email),cid=cidOf(email);await R("chats/"+cid).set({a,b});await R("userChats/"+a+"/"+cid).set(true);await R("userChats/"+b+"/"+cid).set(true)}
 const load=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=no;document.head.append(s)});
 
 /* login screen: Google only */
 boot=async()=>{$("auth").classList.remove("hide");
  [...$("authForm").children].forEach(e=>{if(!["google","err"].includes(e.id)&&e.tagName!=="H2"&&e.tagName!=="svg")e.classList.add("hide")});
  $("google").disabled=true;$("err").textContent="Connecting…";
- try{for(const n of["app","auth","firestore"])await load(`https://www.gstatic.com/firebasejs/${V}/firebase-${n}-compat.js`);
-  firebase.initializeApp(CONFIG.firebase);auth=firebase.auth();db=firebase.firestore();
+ try{for(const n of["app","auth","database"])await load(`https://www.gstatic.com/firebasejs/${V}/firebase-${n}-compat.js`);
+  firebase.initializeApp(CONFIG.firebase);auth=firebase.auth();db=firebase.database();
   auth.onAuthStateChanged(u=>u?start(u).catch(fail):($("err").textContent="",$("google").disabled=false))}
  catch(e){$("err").textContent="Could not connect to Firebase. Check internet and config."}};
 $("google").onclick=()=>auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>$("err").textContent="Sign-in failed: "+(e.code||e.message));
@@ -518,17 +526,17 @@ async function start(u){if(mail)return;mail=u.email.toLowerCase();const key="fb:
  users[key]||={key,uid:mail.split("@")[0],email:mail,name:u.displayName||mail,photo:u.photoURL||"",about:"Hey there! I am using ChatNest."};write("cn_users",users);
  if(!read("cn_data_"+key,null)){const st=freshState();st.chats=[];write("cn_data_"+key,st)}
  enter(users[key]);S.chats.forEach(c=>{c.typing=false});await beat();setInterval(()=>beat().catch(fail),30000);
- db.collection("chats").where("members","array-contains",mail).onSnapshot(q=>q.docs.forEach(d=>watch(d.data().members.find(x=>x!==mail)).catch(fail)),fail);
+ R("userChats/"+ek(mail)).on("value",q=>Object.keys(q.val()||{}).forEach(async cid=>{try{const x=(await R("chats/"+cid).once("value")).val();if(x)await watch(dk(x.a===ek(mail)?x.b:x.a))}catch(e){fail(e)}}),fail);
  S.chats.forEach(c=>watch(c.email).catch(fail));toast("Login successful. Welcome, "+me.name+"!")}
-function beat(){return db.collection("users").doc(mail).set({name:me.name,about:me.about||"",photo:me.photo||"",seen:Date.now()},{merge:true})}
+function beat(){return R("users/"+ek(mail)).update({name:me.name,about:me.about||"",photo:me.photo||"",seen:Date.now()})}
 
 function local(email,p){let c=S.chats.find(x=>x.email===email);if(!c){c={id:id(),name:p.name||email,email,about:p.about||"",online:false,last:p.seen||Date.now(),unread:0,friend:true,msgs:[]};S.chats.push(c)}c.cid=cidOf(email);c.hidden||=[];c.known||=[];return c}
 async function watch(email){if(!email||subs[email])return;subs[email]=true;
- const first=await db.collection("users").doc(email).get(),c=local(email,first.data()||{});
+ const first=await R("users/"+ek(email)).once("value"),c=local(email,first.val()||{});
  const presence=p=>{if(!p)return;Object.assign(c,{name:p.name||email,about:p.about||"",last:p.seen||c.last,online:Date.now()-p.seen<70000});profiles[email]=p;renderList();if(cur===c.id)head()};
- db.collection("users").doc(email).onSnapshot(d=>presence(d.data()),fail);setInterval(()=>presence(profiles[email]),15000);
- await ref(c).set({members:[mail,email].sort()},{merge:true});
- ref(c).collection("messages").orderBy("t").onSnapshot(q=>merge(c,q.docs),fail)}
+ R("users/"+ek(email)).on("value",d=>presence(d.val()),fail);setInterval(()=>presence(profiles[email]),15000);
+ try{await ensure(email)}catch(e){delete subs[email];throw e}
+ msgs(c).on("value",q=>{const docs=[];q.forEach(d=>{const v=d.val();if(v&&v.from)docs.push({id:d.key,data:()=>v,ref:d.ref})});docs.sort((a,b)=>a.data().t-b.data().t);merge(c,docs)},fail)}
 
 /* hide messages the user removed on this device */
 function prune(c){const here=new Set(c.msgs.map(m=>m.id));(c.known||[]).forEach(k=>{if(!here.has(k)&&!c.hidden.includes(k))c.hidden.push(k)})}
@@ -536,19 +544,19 @@ function merge(c,docs){prune(c);const old=new Map(c.msgs.map(m=>[m.id,m])),fresh
  docs.forEach(d=>{const x=d.data(),mid=d.id;if(c.hidden.includes(mid)||(x.exp&&x.exp<Date.now()))return;
   const{from,blob,votes,...rest}=x,o=old.get(mid),m={...o,...rest,id:mid,from:from===mail?"me":"them"};
   if(blob)urls[m.file]=blob;
-  if(m.type==="poll"){const all=Object.values(votes||{});m.opts=x.opts.map((p,i)=>({t:p.t,v:all.filter(a=>a.includes(i)).length}));m.mine=(votes||{})[mail]||[]}
+  if(m.type==="poll"){const all=Object.values(votes||{});m.opts=x.opts.map((p,i)=>({t:p.t,v:all.filter(a=>a.includes(i)).length}));m.mine=(votes||{})[ek(mail)]||[]}
   remote[mid]={text:m.text,react:m.react||""};list.push(m);
   if(!o&&m.from==="them"&&x.st!=="read")fresh.push(m);
   if(m.from==="them"&&x.st!=="read"){const st=cur===c.id&&!document.hidden?"read":"delivered";if(x.st!==st)d.ref.update({st}).catch(fail)}});
  c.msgs=list;c.known=list.map(m=>m.id);
  fresh.forEach(m=>{if(cur!==c.id||document.hidden){c.unread++;notify(c,c.name,summary(m))}});
  c.unread=Math.min(c.unread,list.length);save();if(cur===c.id)render();renderList()}
-function markRead(){const c=me&&cur&&chat();if(!c||!c.cid||document.hidden)return;c.msgs.filter(m=>m.from==="them"&&m.st!=="read").forEach(m=>{m.st="read";ref(c).collection("messages").doc(m.id).update({st:"read"}).catch(fail)})}
+function markRead(){const c=me&&cur&&chat();if(!c||!c.cid||document.hidden)return;c.msgs.filter(m=>m.from==="them"&&m.st!=="read").forEach(m=>{m.st="read";msgs(c).child(m.id).update({st:"read"}).catch(fail)})}
 const open0=openChat;openChat=cid=>{open0(cid);markRead()};
 addEventListener("visibilitychange",markRead);
 
 /* edits and reactions */
-const save0=save;save=()=>{save0();if(!db||!S)return;S.chats.forEach(c=>c.msgs.forEach(m=>{const r=remote[m.id];if(!r)return;const change={};if(m.from==="me"&&m.type==="text"&&m.text!==r.text){change.text=m.text;change.edited=true}if((m.react||"")!==r.react)change.react=m.react||"";if(Object.keys(change).length){Object.assign(r,{text:m.text,react:m.react||""});ref(c).collection("messages").doc(m.id).update(change).catch(fail)}}))};
+const save0=save;save=()=>{save0();if(!db||!S)return;S.chats.forEach(c=>c.msgs.forEach(m=>{const r=remote[m.id];if(!r)return;const change={};if(m.from==="me"&&m.type==="text"&&m.text!==r.text){change.text=m.text;change.edited=true}if((m.react||"")!==r.react)change.react=m.react||"";if(Object.keys(change).length){Object.assign(r,{text:m.text,react:m.react||""});msgs(c).child(m.id).update(change).catch(fail)}}))};
 
 /* sending */
 const dataURL=b=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(b)});
@@ -558,16 +566,16 @@ async function pack(d){if(!d.file)return d;let b=await(await fetch(await fileURL
 send=async(data,cid=cur)=>{const c=S.chats.find(x=>x.id===cid);if(!c)return;if(c.blocked)return toast("Unblock this user to send messages");
  const quoted=reply&&cid===cur?reply:null;if(quoted){reply=null;$("replybar").classList.add("hide")}
  try{const d=await pack(data),m={...d,from:mail,t:Date.now(),st:"sent"};delete m.mine;if(quoted)m.reply=quoted;if(c.timer)m.exp=Date.now()+c.timer*1000;
-  await ref(c).set({members:[mail,c.email].sort(),updated:Date.now()},{merge:true});
-  unreadFrom=null;const p=ref(c).collection("messages").add(JSON.parse(JSON.stringify(m)));await watch(c.email);await p;render(true)}
+  await watch(c.email);await ensure(c.email);
+  unreadFrom=null;await msgs(c).push(JSON.parse(JSON.stringify(m)));render(true)}
  catch(e){fail(e);if(data.type==="text"&&!$("text").value)$("text").value=data.text}};
 
 /* poll votes */
-const click0=$("msgs").onclick;$("msgs").onclick=e=>{const a=e.target.closest("[data-a=vote]"),mid=a&&a.closest(".m").dataset.id;click0(e);if(!a)return;const c=chat(),m=c.msgs.find(x=>x.id===mid);if(m)ref(c).collection("messages").doc(mid).update(new firebase.firestore.FieldPath("votes",mail),m.mine).catch(fail)};
+const click0=$("msgs").onclick;$("msgs").onclick=e=>{const a=e.target.closest("[data-a=vote]"),mid=a&&a.closest(".m").dataset.id;click0(e);if(!a)return;const c=chat(),m=c.msgs.find(x=>x.id===mid);if(m)msgs(c).child(mid+"/votes/"+ek(mail)).set(m.mine).catch(fail)};
 
 /* find people by Gmail */
 async function lookup(v){v=v.trim().toLowerCase();if(!/^\S+@\S+\.\S+$/.test(v))return toast("Enter the full Gmail address");if(v===mail)return toast("That is your own address");
- try{const d=await db.collection("users").doc(v).get();if(!d.exists)return toast("No user found. Ask them to sign in to ChatNest once.");const c=local(v,d.data());await watch(v);save();$("find").value="";close_();openChat(c.id)}catch(e){fail(e)}}
+ try{const d=await R("users/"+ek(v)).once("value");if(!d.exists())return toast("No user found. Ask them to sign in to ChatNest once.");const c=local(v,d.val());await watch(v);save();$("find").value="";close_();openChat(c.id)}catch(e){fail(e)}}
 $("newChat").onclick=()=>modal("New chat",`<p class="mut">Enter your friend's Gmail address. They must sign in to ChatNest once first.</p><input class="field" id="ng" type="email" placeholder="friend@gmail.com"><button class="btn full" id="ns">Start chat</button>`,()=>$("ns").onclick=()=>lookup($("ng").value));
 $("find").onkeydown=e=>{if(e.key==="Enter"&&$("find").value.includes("@"))lookup($("find").value)};
 const list0=renderList;renderList=()=>{list0();const q=$("find").value.trim().toLowerCase();if(!q.includes("@"))return;[...$("list").children].forEach(b=>{if(!b.querySelector(".av"))b.remove()});if(!S.chats.some(c=>c.email===q)){const b=document.createElement("button");b.className="item";b.textContent="Start chat with "+q;b.onclick=()=>lookup(q);$("list").append(b)}};
