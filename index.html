@@ -228,6 +228,7 @@ video.cam,canvas.cam{width:100%;border-radius:20px;background:#000;margin-top:12
 /* ===== OPTIONAL CONFIG (never put secret keys here) ===== */
 const CONFIG={
  googleClientId:"",   // OAuth Web Client ID from Google Cloud Console
+ firebase:null,       // paste your Firebase config object here for real two-device chat
  aiImageEndpoint:""   // your secure backend URL; receives {prompt}, returns {imageUrl}
 };
 
@@ -256,7 +257,7 @@ const DEMO=[["Priya Sharma","priya.demo@gmail.com",true,"Living one chai at a ti
 function freshState(){const chats=DEMO.map((d,i)=>({id:"c"+i,name:d[0],email:d[1],online:d[2],about:d[3],last:Date.now()-36e5*(i+1),unread:0,friend:i<3,msgs:[]}));
  chats[0].msgs=[{id:id(),from:"them",type:"text",text:"Hi! Welcome to ChatNest 👋",t:Date.now()-864e5},{id:id(),from:"them",type:"text",text:"Try the 📎 button.",t:Date.now()-6e4}];chats[0].unread=1;
  return{chats:chats.slice(0,3),set:{v:2,dark:true,accent:"#7c5cff",wall:"",font:15,sound:true,notify:false,receipts:true,lastSeen:true,enter:true}}}
-const save=()=>me&&write("cn_data_"+me.key,S);
+let save=()=>me&&write("cn_data_"+me.key,S);
 const chat=()=>S.chats.find(c=>c.id===cur);
 
 /* ===== AUTH ===== */
@@ -494,6 +495,86 @@ $("settingsBtn").onclick=settings;
 /* ===== TIMERS: disappearing messages and reminders ===== */
 setInterval(()=>{if(!me)return;let changed=false;S.chats.forEach(c=>{const n=c.msgs.length;c.msgs=c.msgs.filter(m=>!m.exp||m.exp>Date.now());if(n!==c.msgs.length){changed=true;c.unread=Math.min(c.unread,c.msgs.length)}c.msgs.forEach(m=>{if(m.remind&&m.remind<=Date.now()){delete m.remind;changed=true;toast("⏰ Reminder: "+m.title);beep(880,.5);if(window.Notification?.permission==="granted"){try{new Notification("Event reminder",{body:m.title})}catch{}}}})});if(changed){save();render();renderList()}},2000);
 addEventListener("keydown",e=>{if(e.key==="Escape")close_()});
+/* ===== LIVE MODE: real chat between two Google accounts (Firebase) ===== */
+if(CONFIG.firebase&&CONFIG.firebase.apiKey){(()=>{
+const V="10.12.2",LIMIT=700000,subs={},remote={},profiles={};let db,auth,mail,lastErr=0;
+const fail=e=>{console.error(e);if(Date.now()-lastErr>4000){lastErr=Date.now();toast("Firebase error: "+(e.code||e.message))}};
+const cidOf=other=>[mail,other].sort().join("_");
+const ref=c=>db.collection("chats").doc(c.cid);
+const load=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=no;document.head.append(s)});
+
+/* login screen: Google only */
+boot=async()=>{$("auth").classList.remove("hide");
+ [...$("authForm").children].forEach(e=>{if(!["google","err"].includes(e.id)&&e.tagName!=="H2"&&e.tagName!=="svg")e.classList.add("hide")});
+ $("google").disabled=true;$("err").textContent="Connecting…";
+ try{for(const n of["app","auth","firestore"])await load(`https://www.gstatic.com/firebasejs/${V}/firebase-${n}-compat.js`);
+  firebase.initializeApp(CONFIG.firebase);auth=firebase.auth();db=firebase.firestore();
+  auth.onAuthStateChanged(u=>u?start(u).catch(fail):($("err").textContent="",$("google").disabled=false))}
+ catch(e){$("err").textContent="Could not connect to Firebase. Check internet and config."}};
+$("google").onclick=()=>auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>$("err").textContent="Sign-in failed: "+(e.code||e.message));
+logout=()=>auth.signOut().finally(()=>location.reload());
+
+async function start(u){if(mail)return;mail=u.email.toLowerCase();const key="fb:"+u.uid,users=read("cn_users",{});
+ users[key]||={key,uid:mail.split("@")[0],email:mail,name:u.displayName||mail,photo:u.photoURL||"",about:"Hey there! I am using ChatNest."};write("cn_users",users);
+ if(!read("cn_data_"+key,null)){const st=freshState();st.chats=[];write("cn_data_"+key,st)}
+ enter(users[key]);S.chats.forEach(c=>{c.typing=false});await beat();setInterval(()=>beat().catch(fail),30000);
+ db.collection("chats").where("members","array-contains",mail).onSnapshot(q=>q.docs.forEach(d=>watch(d.data().members.find(x=>x!==mail)).catch(fail)),fail);
+ S.chats.forEach(c=>watch(c.email).catch(fail));toast("Login successful. Welcome, "+me.name+"!")}
+function beat(){return db.collection("users").doc(mail).set({name:me.name,about:me.about||"",photo:me.photo||"",seen:Date.now()},{merge:true})}
+
+function local(email,p){let c=S.chats.find(x=>x.email===email);if(!c){c={id:id(),name:p.name||email,email,about:p.about||"",online:false,last:p.seen||Date.now(),unread:0,friend:true,msgs:[]};S.chats.push(c)}c.cid=cidOf(email);c.hidden||=[];c.known||=[];return c}
+async function watch(email){if(!email||subs[email])return;subs[email]=true;
+ const first=await db.collection("users").doc(email).get(),c=local(email,first.data()||{});
+ const presence=p=>{if(!p)return;Object.assign(c,{name:p.name||email,about:p.about||"",last:p.seen||c.last,online:Date.now()-p.seen<70000});profiles[email]=p;renderList();if(cur===c.id)head()};
+ db.collection("users").doc(email).onSnapshot(d=>presence(d.data()),fail);setInterval(()=>presence(profiles[email]),15000);
+ await ref(c).set({members:[mail,email].sort()},{merge:true});
+ ref(c).collection("messages").orderBy("t").onSnapshot(q=>merge(c,q.docs),fail)}
+
+/* hide messages the user removed on this device */
+function prune(c){const here=new Set(c.msgs.map(m=>m.id));(c.known||[]).forEach(k=>{if(!here.has(k)&&!c.hidden.includes(k))c.hidden.push(k)})}
+function merge(c,docs){prune(c);const old=new Map(c.msgs.map(m=>[m.id,m])),fresh=[],list=[];
+ docs.forEach(d=>{const x=d.data(),mid=d.id;if(c.hidden.includes(mid)||(x.exp&&x.exp<Date.now()))return;
+  const{from,blob,votes,...rest}=x,o=old.get(mid),m={...o,...rest,id:mid,from:from===mail?"me":"them"};
+  if(blob)urls[m.file]=blob;
+  if(m.type==="poll"){const all=Object.values(votes||{});m.opts=x.opts.map((p,i)=>({t:p.t,v:all.filter(a=>a.includes(i)).length}));m.mine=(votes||{})[mail]||[]}
+  remote[mid]={text:m.text,react:m.react||""};list.push(m);
+  if(!o&&m.from==="them"&&x.st!=="read")fresh.push(m);
+  if(m.from==="them"&&x.st!=="read"){const st=cur===c.id&&!document.hidden?"read":"delivered";if(x.st!==st)d.ref.update({st}).catch(fail)}});
+ c.msgs=list;c.known=list.map(m=>m.id);
+ fresh.forEach(m=>{if(cur!==c.id||document.hidden){c.unread++;notify(c,c.name,summary(m))}});
+ c.unread=Math.min(c.unread,list.length);save();if(cur===c.id)render();renderList()}
+function markRead(){const c=me&&cur&&chat();if(!c||!c.cid||document.hidden)return;c.msgs.filter(m=>m.from==="them"&&m.st!=="read").forEach(m=>{m.st="read";ref(c).collection("messages").doc(m.id).update({st:"read"}).catch(fail)})}
+const open0=openChat;openChat=cid=>{open0(cid);markRead()};
+addEventListener("visibilitychange",markRead);
+
+/* edits and reactions */
+const save0=save;save=()=>{save0();if(!db||!S)return;S.chats.forEach(c=>c.msgs.forEach(m=>{const r=remote[m.id];if(!r)return;const change={};if(m.from==="me"&&m.type==="text"&&m.text!==r.text){change.text=m.text;change.edited=true}if((m.react||"")!==r.react)change.react=m.react||"";if(Object.keys(change).length){Object.assign(r,{text:m.text,react:m.react||""});ref(c).collection("messages").doc(m.id).update(change).catch(fail)}}))};
+
+/* sending */
+const dataURL=b=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(b)});
+async function pack(d){if(!d.file)return d;let b=await(await fetch(await fileURL(d.file))).blob();
+ if(d.type==="image"&&b.size>500000){const i=await createImageBitmap(b),k=Math.min(1,1280/Math.max(i.width,i.height)),cv=document.createElement("canvas");cv.width=i.width*k;cv.height=i.height*k;cv.getContext("2d").drawImage(i,0,0,cv.width,cv.height);b=await new Promise(ok=>cv.toBlob(ok,"image/jpeg",.75))}
+ const blob=await dataURL(b);if(blob.length>LIMIT)throw new Error("File too big for live chat (about 500 KB max)");return{...d,blob}}
+send=async(data,cid=cur)=>{const c=S.chats.find(x=>x.id===cid);if(!c)return;if(c.blocked)return toast("Unblock this user to send messages");
+ const quoted=reply&&cid===cur?reply:null;if(quoted){reply=null;$("replybar").classList.add("hide")}
+ try{const d=await pack(data),m={...d,from:mail,t:Date.now(),st:"sent"};delete m.mine;if(quoted)m.reply=quoted;if(c.timer)m.exp=Date.now()+c.timer*1000;
+  await ref(c).set({members:[mail,c.email].sort(),updated:Date.now()},{merge:true});
+  unreadFrom=null;const p=ref(c).collection("messages").add(JSON.parse(JSON.stringify(m)));await watch(c.email);await p;render(true)}
+ catch(e){fail(e);if(data.type==="text"&&!$("text").value)$("text").value=data.text}};
+
+/* poll votes */
+const click0=$("msgs").onclick;$("msgs").onclick=e=>{const a=e.target.closest("[data-a=vote]"),mid=a&&a.closest(".m").dataset.id;click0(e);if(!a)return;const c=chat(),m=c.msgs.find(x=>x.id===mid);if(m)ref(c).collection("messages").doc(mid).update(new firebase.firestore.FieldPath("votes",mail),m.mine).catch(fail)};
+
+/* find people by Gmail */
+async function lookup(v){v=v.trim().toLowerCase();if(!/^\S+@\S+\.\S+$/.test(v))return toast("Enter the full Gmail address");if(v===mail)return toast("That is your own address");
+ try{const d=await db.collection("users").doc(v).get();if(!d.exists)return toast("No user found. Ask them to sign in to ChatNest once.");const c=local(v,d.data());await watch(v);save();$("find").value="";close_();openChat(c.id)}catch(e){fail(e)}}
+$("newChat").onclick=()=>modal("New chat",`<p class="mut">Enter your friend's Gmail address. They must sign in to ChatNest once first.</p><input class="field" id="ng" type="email" placeholder="friend@gmail.com"><button class="btn full" id="ns">Start chat</button>`,()=>$("ns").onclick=()=>lookup($("ng").value));
+$("find").onkeydown=e=>{if(e.key==="Enter"&&$("find").value.includes("@"))lookup($("find").value)};
+const list0=renderList;renderList=()=>{list0();const q=$("find").value.trim().toLowerCase();if(!q.includes("@"))return;[...$("list").children].forEach(b=>{if(!b.querySelector(".av"))b.remove()});if(!S.chats.some(c=>c.email===q)){const b=document.createElement("button");b.className="item";b.textContent="Start chat with "+q;b.onclick=()=>lookup(q);$("list").append(b)}};
+$("find").oninput=()=>renderList();
+
+startCall=()=>toast("Calls between two devices are not added yet");
+})()}
 </script>
 </body>
 </html>
