@@ -530,19 +530,37 @@ const R=p=>db.ref(p),msgs=c=>R("messages/"+c.cid);
 async function ensure(email){const[a,b]=pair(email),cid=cidOf(email);await R("chats/"+cid).set({a,b});await R("userChats/"+a+"/"+cid).set(true);await R("userChats/"+b+"/"+cid).set(true)}
 const load=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=no;document.head.append(s)});
 
-/* login screen: Google only */
-boot=async()=>{$("auth").classList.remove("hide");
- [...$("authForm").children].forEach(e=>{if(!["google","err"].includes(e.id)&&e.tagName!=="H2"&&e.tagName!=="svg")e.classList.add("hide")});
- $("google").disabled=true;$("err").textContent="Connecting…";
+/* login screen: Username + Gmail + password, or Google */
+let typedName="";
+const msg=t=>$("err").textContent=t;
+const busy=v=>["submit","google","toggle","forgot"].forEach(i=>$(i).disabled=v);
+const reason=e=>({"auth/invalid-credential":"Wrong Gmail ID or password. New here? Tap Create account.","auth/invalid-login-credentials":"Wrong Gmail ID or password. New here? Tap Create account.","auth/wrong-password":"Wrong password.","auth/user-not-found":"No account found. Tap Create account.","auth/email-already-in-use":"This Gmail already has an account. Log in, use Google, or tap Forgot password.","auth/operation-not-allowed":"Enable Email/Password in Firebase Authentication.","auth/too-many-requests":"Too many tries. Wait a few minutes.","auth/network-request-failed":"Check your internet connection.","auth/unauthorized-domain":"Add this website in Firebase Authorized domains."}[e.code]||"Sign-in failed: "+(e.code||e.message));
+const keep=()=>auth.setPersistence($("remember").checked?firebase.auth.Auth.Persistence.LOCAL:firebase.auth.Auth.Persistence.SESSION);
+boot=async()=>{$("auth").classList.remove("hide");$("name").classList.remove("hide");$("name").placeholder="Username";$("uid").placeholder="Gmail ID";$("uid").type="email";$("remember").checked=true;
+ [...$("authForm").children].at(-1).textContent="New users: tap Create account, then verify your Gmail.";
+ busy(true);msg("Connecting…");
  try{for(const n of["app","auth","database"])await load(`https://www.gstatic.com/firebasejs/${V}/firebase-${n}-compat.js`);
   firebase.initializeApp(CONFIG.firebase);auth=firebase.auth();db=firebase.database();
-  auth.onAuthStateChanged(u=>u?start(u).catch(fail):($("err").textContent="",$("google").disabled=false))}
- catch(e){$("err").textContent="Could not connect to Firebase. Check internet and config."}};
-$("google").onclick=()=>auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>$("err").textContent="Sign-in failed: "+(e.code||e.message));
+  auth.onAuthStateChanged(u=>{if(u&&u.emailVerified)return start(u).catch(fail);if($("err").textContent==="Connecting…"){msg("");busy(false)}})}
+ catch(e){msg("Could not connect to Firebase. Check internet and config.")}};
+$("toggle").onclick=()=>{mode=mode==="login"?"register":"login";const r=mode==="register";$("submit").textContent=r?"Register":"Login";$("toggle").textContent=r?"Back to login":"Create account";$("authSub").textContent=r?"Create your account":"Sign in to continue";$("pass").autocomplete=r?"new-password":"current-password";msg("")};
+async function verifyMail(u){let note="Verification link sent to "+u.email+". Open it (check Spam too), then log in.";try{await u.sendEmailVerification()}catch(e){note="Verify your Gmail using the link already sent, then log in. Check Spam too."}await auth.signOut();return note}
+$("authForm").onsubmit=async e=>{e.preventDefault();const n=$("name").value.trim(),g=$("uid").value.trim().toLowerCase(),p=$("pass").value;
+ if(n.length<2)return msg("Enter your username (2 or more characters).");
+ if(!/^[a-z0-9_.+-]+@gmail\.com$/.test(g))return msg("Enter a valid Gmail ID, like name@gmail.com.");
+ if(p.length<6)return msg("Password must be at least 6 characters.");
+ busy(true);msg("Please wait…");
+ try{await keep();typedName=n;
+  if(mode==="register"){const{user}=await auth.createUserWithEmailAndPassword(g,p);await user.updateProfile({displayName:n});const note=await verifyMail(user);$("toggle").onclick();$("pass").value="";msg(note)}
+  else{const{user}=await auth.signInWithEmailAndPassword(g,p);if(!user.emailVerified)msg(await verifyMail(user));else{msg("");await start(user)}}}
+ catch(x){msg(reason(x))}busy(false)};
+$("forgot").onclick=async()=>{const g=$("uid").value.trim().toLowerCase();if(!/^\S+@gmail\.com$/.test(g))return msg("Type your Gmail ID first, then tap Forgot password.");try{await auth.sendPasswordResetEmail(g);msg("If this Gmail has an account, a reset link was sent. Check Spam too.")}catch(x){msg(reason(x))}};
+$("google").onclick=async()=>{typedName="";try{const p=keep();await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());await p}catch(x){msg(reason(x))}};
+const settings1=settings;settings=()=>{settings1();["op","np"].forEach(i=>$(i).classList.add("hide"));$("s2").textContent="Email me a password reset link";$("s2").onclick=()=>auth.sendPasswordResetEmail(mail).then(()=>toast("Reset link sent to "+mail),x=>toast(reason(x)))};
 logout=()=>auth.signOut().finally(()=>location.reload());
 
 async function start(u){if(mail)return;mail=u.email.toLowerCase();const key="fb:"+u.uid,users=read("cn_users",{});
- users[key]||={key,uid:mail.split("@")[0],email:mail,name:u.displayName||mail,photo:u.photoURL||"",about:"Hey there! I am using ChatNest."};write("cn_users",users);
+ users[key]||={key,uid:mail.split("@")[0],email:mail,name:typedName||u.displayName||mail,photo:u.photoURL||"",about:"Hey there! I am using ChatNest."};if(typedName){users[key].name=typedName;u.updateProfile?.({displayName:typedName})?.catch(fail)}write("cn_users",users);
  if(!read("cn_data_"+key,null)){const st=freshState();st.chats=[];write("cn_data_"+key,st)}
  enter(users[key]);S.chats.forEach(c=>{c.typing=false});await beat();setInterval(()=>beat().catch(fail),30000);
  R("userChats/"+ek(mail)).on("value",q=>Object.keys(q.val()||{}).forEach(async cid=>{try{const x=(await R("chats/"+cid).once("value")).val();if(x)await watch(dk(x.a===ek(mail)?x.b:x.a))}catch(e){fail(e)}}),fail);
